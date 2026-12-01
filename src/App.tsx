@@ -41,6 +41,7 @@ export function App() {
             status: lab.snapshot.status,
             contacts: lab.snapshot.contacts,
             undetermined: lab.snapshot.undetermined,
+            time: lab.snapshot.time,
           }
         : null,
     [lab.snapshot],
@@ -111,6 +112,7 @@ export function App() {
           />
           <TableCanvas
             level={lab.activeLevel}
+            renderTable={lab.frozenTable ?? lab.activeLevel.table}
             shot={shot}
             trace={lab.tracePoints}
             selection={lab.selection}
@@ -173,6 +175,11 @@ export function App() {
           onDeleteLevel={() => lab.deleteLevel(lab.activeId)}
           onAddLevel={lab.addLevel}
           onToast={lab.showToast}
+          onSetPaddleMotion={lab.setPaddleMotion}
+          onAddKeyframe={lab.addKeyframe}
+          onUpdateKeyframe={lab.updateKeyframe}
+          onRemoveKeyframe={lab.removeKeyframe}
+          onClearPaddleMotion={lab.clearPaddleMotion}
         />
       </main>
 

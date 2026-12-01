@@ -20,6 +20,14 @@ function advanceBy(engine: Engine, dt: number): AdvanceResult
 // 精确求交查询（宽相 -> 精确求交），返回最近接触或未定信息
 function findNextContact(table: Table, state: SimState, index: BroadPhaseIndex): NextContactResult
 
+// 运动挡板：查询覆盖区间枚举、时刻姿态/速度、挡板系求交与世界系反射
+function intervalsOver(seg: SegmentEntity, start: number, end: number): MotionInterval[]
+function segmentAtTime(seg: SegmentEntity, t: number): { a: Vec2; b: Vec2 }
+function segmentVelocityAt(seg: SegmentEntity, t: number): Vec2          // 关键时刻取右侧速度
+function rayMovingSegment(origin, vel, aLo, ab, w, span): MovingRayHit | null
+function reflectMoving(v: Vec2, w: Vec2, n: Vec2): Vec2                  // v - 2((v-w)·n)n
+function validateMotion(seg: SegmentEntity): string | null
+
 // 发射校验（实体内/边界拒绝；出口内/边界直接成功）
 function validateLaunch(table: Table, pos: Vec2, vel: Vec2): { ok: boolean; errors: string[]; startsInExit: boolean }
 
@@ -47,7 +55,8 @@ exportAll(): Promise<{ project: Project | null; saves: SaveRecord[] }>
 
 - `Level`: `{ id, name, version, tag: 'direct'|'bank'|'dense', description, table, emitter }`
 - `Table`: `{ width, height, exit: { center, radius }, obstacles: (Segment|Disc)[] }`
-  - `Segment`: `{ id, kind: 'segment', a: {x,y}, b: {x,y} }`
+  - `Segment`: `{ id, kind: 'segment', a: {x,y}, b: {x,y}, motion?: { keyframes: MotionKeyframe[] } }`
+  - `MotionKeyframe`: `{ time: number, a: {x,y}, b: {x,y} }`，时刻严格递增、各帧 `b-a` 相同（平移不旋转）；首帧与基准 a/b 一致
   - `Disc`: `{ id, kind: 'disc', center: {x,y}, radius }`
 - `EmitterSettings`: `{ x, y, angleDeg, speed }`
 - `SimState`: `{ time, pos, vel, status, contacts[], nextContactIndex, undetermined, stats, skipEntityId, skipAtTime, skipWindow, startedInExit, limitReason }`

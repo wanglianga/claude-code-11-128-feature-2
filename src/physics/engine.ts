@@ -20,10 +20,11 @@ import {
 import type { BroadPhaseIndex } from './space'
 import { buildIndex } from './space'
 import type { Vec2 } from './geometry'
-import { distanceSq, length } from './geometry'
-import type { RayHit } from './intersect'
+import { distanceSq, length, sub } from './geometry'
+import type { RayHit, MovingRayHit } from './intersect'
 import { isSegmentEntity } from './types'
-import { insideEntity, rayDisc, raySegment, reflect } from './intersect'
+import { insideEntity, rayDisc, rayMovingSegment, raySegment, reflect, reflectMoving } from './intersect'
+import { hasMotion, intervalsOver, segmentAtTime, validateMotion } from './motion'
 
 export interface Engine {
   table: Table
@@ -128,12 +129,12 @@ export function findNextContact(
   let skipEntityId: string | null = state.skipEntityId
   if (skipEntityId) {
     const skipEntity = allEntities(table).find((e) => e.id === skipEntityId)
-    if (!skipEntity || !pointOnSurface(origin, skipEntity)) skipEntityId = null
+    if (!skipEntity || !pointOnSurface(origin, skipEntity, state.time)) skipEntityId = null
   }
 
   for (const entity of broad) {
     exactTests += 1
-    const hit = solveEntity(entity, origin, vel)
+    const hit = solveEntity(entity, origin, vel, state.time, horizon)
     if (!hit) continue
     // Query starts at t=0: hits slightly before 0 are floating-point
     // re-detections of the surface we are standing on.
@@ -199,26 +200,65 @@ export function findNextContact(
   return { next: nearest, undetermined: null, exactTests, candidates: broad.length }
 }
 
-/** True when the point lies on the surface of the entity (boundary). */
-function pointOnSurface(p: Vec2, entity: AnyEntity): boolean {
+/** True when the point lies on the surface of the entity at time t (boundary). */
+function pointOnSurface(p: Vec2, entity: AnyEntity, t = 0): boolean {
   if (!isSegmentEntity(entity)) {
     const d = Math.hypot(p.x - entity.center.x, p.y - entity.center.y)
     return Math.abs(d - entity.radius) <= 1e-7
   }
-  const abx = entity.b.x - entity.a.x
-  const aby = entity.b.y - entity.a.y
+  // A translating paddle is evaluated where it actually sits at this instant.
+  const pose = hasMotion(entity) ? segmentAtTime(entity, t) : { a: entity.a, b: entity.b }
+  const abx = pose.b.x - pose.a.x
+  const aby = pose.b.y - pose.a.y
   const len = Math.hypot(abx, aby)
   if (len === 0) return false
-  const u = ((p.x - entity.a.x) * abx + (p.y - entity.a.y) * aby) / (len * len)
+  const u = ((p.x - pose.a.x) * abx + (p.y - pose.a.y) * aby) / (len * len)
   if (u < -1e-9 || u > 1 + 1e-9) return false
-  const qx = entity.a.x + abx * u
-  const qy = entity.a.y + aby * u
+  const qx = pose.a.x + abx * u
+  const qy = pose.a.y + aby * u
   return Math.hypot(p.x - qx, p.y - qy) <= 1e-7
 }
 
-function solveEntity(entity: AnyEntity, origin: Vec2, vel: Vec2): RayHit | null {
+interface SolvedHit extends RayHit {
+  /** Paddle velocity at the contact; zero for every static surface. */
+  w?: Vec2
+}
+
+/**
+ * Exact solve for one entity. A translating segment is handled by
+ * enumerating every motion interval the query horizon covers and keeping the
+ * earliest legal root, so the start-time pose is never fed into a static
+ * formula. All returned times are relative to the query origin.
+ */
+function solveEntity(
+  entity: AnyEntity,
+  origin: Vec2,
+  vel: Vec2,
+  now: number,
+  horizon: number,
+): SolvedHit | null {
   if (entity.kind === 'wall' || entity.kind === 'segment') {
-    return raySegment(origin, vel, entity as SegmentEntity, 0)
+    const seg = entity as SegmentEntity
+    if (!hasMotion(seg)) {
+      return raySegment(origin, vel, seg, 0)
+    }
+    const ab = sub(seg.b, seg.a)
+    let best: MovingRayHit | null = null
+    for (const interval of intervalsOver(seg, now, now + horizon)) {
+      // Re-origin the world ray at the interval's first instant: the paddle
+      // pose there is aLo, and the local solve spans exactly this interval.
+      const s0 = interval.lo - now
+      const intervalOrigin: Vec2 = { x: origin.x + vel.x * s0, y: origin.y + vel.y * s0 }
+      const span = interval.hi - interval.lo
+      const hit = rayMovingSegment(intervalOrigin, vel, interval.aAtLo, ab, interval.w, span)
+      if (!hit) continue
+      // Convert the local parameter back to query-relative time.
+      const relTime = s0 + hit.t
+      if (!best || relTime < best.t) {
+        best = { ...hit, t: relTime }
+      }
+    }
+    return best
   }
   return rayDisc(origin, vel, entity as DiscEntity, 0)
 }
@@ -322,6 +362,10 @@ export function advanceBy(engine: Engine, dt: number): AdvanceResult {
     } else if (candidate.hit.tangent) {
       // A grazing disc touch is recorded but does not change velocity.
       outgoing = incoming
+    } else if ((candidate.hit as SolvedHit).w) {
+      // Moving paddle: reflect the relative velocity in the paddle frame,
+      // then add the paddle velocity back.
+      outgoing = reflectMoving(incoming, (candidate.hit as SolvedHit).w!, candidate.hit.normal)
     } else {
       outgoing = reflect(incoming, candidate.hit.normal)
     }
@@ -416,7 +460,7 @@ export function validateEntity(entity: SegmentEntity | DiscEntity): string | nul
   ) {
     return '线段端点坐标无效'
   }
-  return null
+  return validateMotion(entity)
 }
 
 /** Compares the recorded bounce sequence for save/restore determinism. */

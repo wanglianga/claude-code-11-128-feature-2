@@ -1,11 +1,13 @@
 import { useState } from 'react'
-import type { Level, SaveRecord, SimState, UndeterminedInfo } from '../physics/types'
+import type { Level, SaveRecord, SegmentEntity, SimState, TranslationTrack, UndeterminedInfo } from '../physics/types'
 import { isSegmentEntity, isDiscEntity } from '../physics/types'
+import type { Vec2 } from '../physics/geometry'
 import type { Selection } from '../render/draw'
 import type { ComparisonReport } from '../physics/diagnostics'
 import type { EditMode, SpeedPreset } from '../state/useLab'
 import { NumberField, TextField } from './fields'
 import { validateEntity } from '../physics/engine'
+import { createTrack, validateMotion } from '../physics/motion'
 
 interface SidebarProps {
   level: Level
@@ -43,6 +45,11 @@ interface SidebarProps {
   onDeleteLevel: () => void
   onAddLevel: (kind: 'empty' | 'template') => void
   onToast: (text: string, kind?: 'ok' | 'error' | 'info') => void
+  onSetPaddleMotion: (id: string, motion: TranslationTrack | undefined) => void
+  onAddKeyframe: (id: string, time: number, a: Vec2) => void
+  onUpdateKeyframe: (id: string, index: number, patch: { time?: number; a?: Vec2 }) => void
+  onRemoveKeyframe: (id: string, index: number) => void
+  onClearPaddleMotion: (id: string) => void
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -66,6 +73,9 @@ export function Sidebar(props: SidebarProps) {
         selectedObstacle={selectedObstacle}
         issues={issues}
       />
+      {selectedObstacle && isSegmentEntity(selectedObstacle) && (
+        <PaddleCard {...props} segment={selectedObstacle} />
+      )}
       <PlaybackCard {...props} />
       <ContactCard {...props} />
       <DiagnosticsCard {...props} />
@@ -277,6 +287,109 @@ function SelectedCard({
     )
   }
   return null
+}
+
+function PaddleCard({
+  level,
+  segment,
+  onSetPaddleMotion,
+  onAddKeyframe,
+  onUpdateKeyframe,
+  onRemoveKeyframe,
+  onClearPaddleMotion,
+  onToast,
+}: SidebarProps & { segment: SegmentEntity }) {
+  const track = segment.motion
+  const motionError = track ? validateMotion(segment) : null
+
+  const enableMotion = () => {
+    // Default: a one-second slide 60 units to the left (kept on the table).
+    const endA = {
+      x: Math.max(0, Math.min(level.table.width, segment.a.x - 60)),
+      y: segment.a.y,
+    }
+    const built = createTrack(segment, 1, endA)
+    onSetPaddleMotion(segment.id, built)
+    onToast('已设为平移挡板：编辑有独立预览，重新发射后新一局才采用', 'info')
+  }
+
+  const addKeyframe = () => {
+    if (!track) return
+    const last = track.keyframes[track.keyframes.length - 1]
+    onAddKeyframe(segment.id, +(last.time + 0.5).toFixed(4), { x: last.a.x, y: last.a.y })
+  }
+
+  return (
+    <Card
+      title="平移挡板"
+      extra={<span className={`pill ${track ? 'cool' : ''}`}>{track ? `${track.keyframes.length} 个关键时刻` : '静止线段'}</span>}
+    >
+      {!track ? (
+        <>
+          <div className="help">
+            把这条线段设为平移挡板：保持长度与朝向不旋转，给出严格递增的关键时刻与位置，段间匀速平移，首时刻前、末时刻后静止。
+          </div>
+          <button className="btn small" onClick={enableMotion}>设为平移挡板</button>
+        </>
+      ) : (
+        <>
+          <div className="help">
+            碰撞在挡板参考系求解：相对速度 v−w，反射后世界速度 v−2((v−w)·n)n。关键时刻取右侧运动段速度；编辑仅更新预览，<b>重新发射</b>才会用于试玩。
+          </div>
+          {motionError && <div className="reason">{motionError}</div>}
+          <div className="kf-list">
+            {track.keyframes.map((k, i) => (
+              <div className="kf-row" key={`${i}-${k.time}`}>
+                <div className="kf-head">
+                  <span className="pill cool">#{i}</span>
+                  <NumberField
+                    label="时刻 t (s)"
+                    value={round4(k.time)}
+                    step={0.1}
+                    min={0}
+                    onChange={(v) => onUpdateKeyframe(segment.id, i, { time: v })}
+                  />
+                  <button
+                    className="btn small danger"
+                    disabled={track.keyframes.length <= 2}
+                    title={track.keyframes.length <= 2 ? '至少保留两个关键时刻' : '删除该关键时刻'}
+                    onClick={() => onRemoveKeyframe(segment.id, i)}
+                  >
+                    删
+                  </button>
+                </div>
+                <div className="field-grid">
+                  <NumberField label="端点 A · x" value={round4(k.a.x)} step={5} min={-2000} max={level.table.width + 2000} onChange={(v) => onUpdateKeyframe(segment.id, i, { a: { x: v, y: k.a.y } })} />
+                  <NumberField label="端点 A · y" value={round4(k.a.y)} step={5} min={-2000} max={level.table.height + 2000} onChange={(v) => onUpdateKeyframe(segment.id, i, { a: { x: k.a.x, y: v } })} />
+                </div>
+                <div className="tiny mono">
+                  w = ({segmentVelocityLabel(track, i)}) unit/s · B 由长度与朝向自动推出
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hrow">
+            <button className="btn small" onClick={addKeyframe}>＋ 追加关键时刻</button>
+            <button className="btn small ghost" onClick={() => onClearPaddleMotion(segment.id)}>恢复为静止线段</button>
+          </div>
+        </>
+      )}
+    </Card>
+  )
+}
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000
+}
+
+function segmentVelocityLabel(track: TranslationTrack, i: number): string {
+  const kfs = track.keyframes
+  if (i >= kfs.length - 1) return '0, 0（末时刻后静止）'
+  const dt = kfs[i + 1].time - kfs[i].time
+  if (!(dt > 0)) return '—'
+  const wx = (kfs[i + 1].a.x - kfs[i].a.x) / dt
+  const wy = (kfs[i + 1].a.y - kfs[i].a.y) / dt
+  return `${wx.toFixed(2)}, ${wy.toFixed(2)}`
 }
 
 function PlaybackCard({
@@ -631,6 +744,8 @@ function tagLabel(tag: Level['tag']): string {
       return '反弹到达'
     case 'dense':
       return '密集测试'
+    case 'paddle':
+      return '平移挡板'
   }
 }
 

@@ -91,6 +91,92 @@ export const DIRECT_LEVEL_ID = 'level-direct'
 export const BANK_LEVEL_ID = 'level-bank'
 export const DENSE_LEVEL_ID = 'level-dense'
 export const EMPTY_LEVEL_ID = 'level-empty'
+export const PADDLE_ONCOMING_ID = 'level-paddle-oncoming'
+export const PADDLE_SHUTTLE_ID = 'level-paddle-shuttle'
+
+/**
+ * 4) Oncoming translating paddle (the spec's worked example, table-scaled).
+ *
+ * Marble (120,300) -> right at 200. Vertical paddle rests at x=360 then
+ * translates LEFT at w = -100 for 1.2 s. Relative speed v-w = 300 closes the
+ * 240-unit gap, so contact is at t = 0.8 s on x = 280 and the world-frame
+ * outgoing velocity is 200 - 2*300 = -400 (the ball speeds up, as the task
+ * requires). It then reaches the exit placed on the left.
+ */
+const oncomingTable: Table = {
+  width: 960,
+  height: 600,
+  exit: { center: { x: 40, y: 300 }, radius: 24 },
+  obstacles: [
+    {
+      id: 'oncoming-paddle',
+      kind: 'segment',
+      name: '迎向平移挡板',
+      a: { x: 360, y: 240 },
+      b: { x: 360, y: 360 },
+      motion: {
+        keyframes: [
+          { time: 0, a: { x: 360, y: 240 }, b: { x: 360, y: 360 } },
+          { time: 1.2, a: { x: 240, y: 240 }, b: { x: 240, y: 360 } },
+        ],
+      },
+    },
+  ],
+}
+
+const oncomingEmitter: EmitterSettings = { x: 120, y: 300, angleDeg: 0, speed: 200 }
+
+/**
+ * 5) A far, frequently shuttling paddle turns many times while a nearby slow
+ * paddle reaches the marble first. The solver enumerates every motion
+ * interval (candidate roots) yet must keep the earliest legal contact — the
+ * slow near paddle — instead of stalling at the far paddle's turns.
+ */
+const shuttleTable: Table = (() => {
+  const farKeyframes = [
+    { time: 0.0, x: 720 },
+    { time: 0.3, x: 800 },
+    { time: 0.6, x: 720 },
+    { time: 0.9, x: 800 },
+    { time: 1.2, x: 720 },
+    { time: 1.5, x: 800 },
+    { time: 1.8, x: 720 },
+  ].map((k) => ({
+    time: k.time,
+    a: { x: k.x, y: 250 },
+    b: { x: k.x, y: 350 },
+  }))
+  return {
+    width: 960,
+    height: 600,
+    exit: { center: { x: 40, y: 300 }, radius: 24 },
+    obstacles: [
+      {
+        id: 'near-slow-paddle',
+        kind: 'segment',
+        name: '近处慢挡板',
+        a: { x: 300, y: 250 },
+        b: { x: 300, y: 350 },
+        motion: {
+          keyframes: [
+            { time: 0, a: { x: 300, y: 250 }, b: { x: 300, y: 350 } },
+            { time: 2, a: { x: 220, y: 250 }, b: { x: 220, y: 350 } },
+          ],
+        },
+      },
+      {
+        id: 'far-shuttle-paddle',
+        kind: 'segment',
+        name: '远处往返挡板',
+        a: { x: 720, y: 250 },
+        b: { x: 720, y: 350 },
+        motion: { keyframes: farKeyframes },
+      },
+    ],
+  }
+})()
+
+const shuttleEmitter: EmitterSettings = { x: 80, y: 300, angleDeg: 0, speed: 240 }
 
 export function createSeedLevels(): Level[] {
   return [
@@ -123,6 +209,26 @@ export function createSeedLevels(): Level[] {
         '在反弹关卡上叠加大批不挡路的圆盘。同一发球分别用“逐个扫描”和“空间哈希”运行，对比精确求交次数。',
       table: denseTable(),
       emitter: cloneEmitter(bankEmitter),
+    },
+    {
+      id: PADDLE_ONCOMING_ID,
+      name: '迎向平移挡板',
+      version: 1,
+      tag: 'paddle',
+      description:
+        '挡板迎着弹珠匀速平移：在挡板参考系用相对速度 v−w 求交，反射后世界速度 v−2((v−w)·n)n，弹珠被加速反弹。t=0.8s 在 x=280 碰撞，出射速度由 +200 变为 −400，随后进入左侧出口。',
+      table: cloneTable(oncomingTable),
+      emitter: cloneEmitter(oncomingEmitter),
+    },
+    {
+      id: PADDLE_SHUTTLE_ID,
+      name: '往返平移挡板',
+      version: 1,
+      tag: 'paddle',
+      description:
+        '远处挡板频繁往返（多个关键时刻），近处慢挡板先碰到球。求解枚举本次查询覆盖的全部运动段并挑选最早合法交点，不会为远处挡板的转向停下来。',
+      table: cloneTable(shuttleTable),
+      emitter: cloneEmitter(shuttleEmitter),
     },
   ]
 }
@@ -183,6 +289,22 @@ export const REFERENCE_SOLUTIONS: LevelSolution[] = [
     position: { x: 90, y: 120 },
     angleDeg: 45,
     speed: 700,
+    expectedBounces: 1,
+    expectedExit: true,
+  },
+  {
+    levelId: PADDLE_ONCOMING_ID,
+    position: { x: 120, y: 300 },
+    angleDeg: 0,
+    speed: 200,
+    expectedBounces: 1,
+    expectedExit: true,
+  },
+  {
+    levelId: PADDLE_SHUTTLE_ID,
+    position: { x: 80, y: 300 },
+    angleDeg: 0,
+    speed: 240,
     expectedBounces: 1,
     expectedExit: true,
   },

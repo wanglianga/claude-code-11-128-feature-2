@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ContactRecord, EmitterSettings, Level, UndeterminedInfo } from '../physics/types'
+import type { ContactRecord, EmitterSettings, Level, Table, UndeterminedInfo } from '../physics/types'
 import { isSegmentEntity } from '../physics/types'
 import type { Vec2 } from '../physics/geometry'
 import type { Selection, ViewModel } from '../render/draw'
@@ -14,10 +14,13 @@ export interface ShotView {
   status: string
   contacts: ContactRecord[]
   undetermined: UndeterminedInfo | null
+  time: number
 }
 
 interface TableCanvasProps {
   level: Level
+  /** Table actually drawn; during a shot it is the frozen snapshot. */
+  renderTable: Table
   shot: ShotView | null
   trace: Vec2[]
   selection: Selection
@@ -51,6 +54,7 @@ type DragState =
 export function TableCanvas(props: TableCanvasProps) {
   const {
     level,
+    renderTable,
     shot,
     trace,
     selection,
@@ -97,9 +101,13 @@ export function TableCanvas(props: TableCanvasProps) {
     return () => observer.disconnect()
   }, [])
 
-  const layout = computeLayout(size.width, size.height, level.table, Math.min(window.devicePixelRatio || 1, 2))
+  const layout = computeLayout(size.width, size.height, renderTable, Math.min(window.devicePixelRatio || 1, 2))
+  // Hit geometry follows what is actually drawn (the frozen table in a shot);
+  // the emitter itself stays bound to the live level.
+  const hitLevel: Level = { ...level, table: renderTable }
 
-  // Rendering is display-only: no physics happens here.
+  // Rendering is display-only: no physics happens here. The drawn table is
+  // the frozen snapshot during a shot, so live edits cannot rewrite history.
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -110,7 +118,7 @@ export function TableCanvas(props: TableCanvasProps) {
     if (!ctx) return
 
     const view: ViewModel = {
-      table: level.table,
+      table: renderTable,
       emitter: level.emitter,
       editMode: editMode !== 'select' && editMode !== 'move',
       shot: shot
@@ -121,6 +129,7 @@ export function TableCanvas(props: TableCanvasProps) {
             contacts: shot.contacts,
             undetermined: shot.undetermined,
             stalePreview: Boolean(frozenMismatch),
+            time: shot.time,
           }
         : null,
       trace,
@@ -133,7 +142,7 @@ export function TableCanvas(props: TableCanvasProps) {
     if (drag && (drag.kind === 'new-segment' || drag.kind === 'new-disc')) {
       drawDraft(ctx, layout, drag)
     }
-  }, [level, shot, trace, selection, showGrid, hoverId, drag, editMode, layout, size.width, size.height, frozenMismatch, cursor])
+  }, [renderTable, level, shot, trace, selection, showGrid, hoverId, drag, editMode, layout, size.width, size.height, frozenMismatch, cursor])
 
   const pointerDesk = (e: React.PointerEvent<HTMLCanvasElement>): Vec2 => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -165,7 +174,7 @@ export function TableCanvas(props: TableCanvasProps) {
       return
     }
 
-    const hit = hitTest(level, desk, handleR, selection)
+    const hit = hitTest(hitLevel, desk, handleR, selection)
     switch (hit.type) {
       case 'endpoint-a':
         onSelection({ type: 'segment', id: hit.id })
@@ -220,7 +229,7 @@ export function TableCanvas(props: TableCanvasProps) {
     const current = dragRef.current
     if (!current) {
       // Hover feedback for obstacles.
-      const hit = hitTest(level, desk, handleR, selection)
+      const hit = hitTest(hitLevel, desk, handleR, selection)
       const id = hit.type === 'segment-body' || hit.type === 'disc-center' || hit.type === 'endpoint-a' || hit.type === 'endpoint-b' || hit.type === 'disc-radius' ? hit.id ?? null : null
       setHoverId(id)
       return
@@ -311,7 +320,7 @@ export function TableCanvas(props: TableCanvasProps) {
     if (editMode !== 'select') return
     const rect = e.currentTarget.getBoundingClientRect()
     const desk = screenToDesk(e.clientX - rect.left, e.clientY - rect.top, layout)
-    const hit = hitTest(level, desk, handleR, selection)
+    const hit = hitTest(hitLevel, desk, handleR, selection)
     if (hit.type === 'segment-body' && hit.id) {
       onSelection({ type: 'segment', id: hit.id })
     }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { EmitterSettings, Level, SaveRecord, ShotSummary, SimState } from '../physics/types'
+import type { EmitterSettings, Level, SaveRecord, ShotSummary, SimState, Table } from '../physics/types'
 import type { Vec2 } from '../physics/geometry'
 import { cloneSimState } from '../physics/types'
 import type { ShotSession, StartShotResult } from '../physics/shot'
@@ -11,16 +11,21 @@ import { createEmptyLevel, createSeedLevels, uniqueLevelTemplate } from '../leve
 import type { Selection } from '../render/draw'
 import {
   addDisc,
+  addMotionKeyframe,
   addSegment,
   bumpVersion,
+  clearPaddleMotion,
   clampEmitter,
   cloneLevel,
   moveObstacleBy,
+  removeMotionKeyframe,
   removeObstacle,
   renameLevel,
   setEmitter,
   setExit,
+  setPaddleMotion,
   uniqueLevelName,
+  updateMotionKeyframe,
   updateObstacle,
 } from './edits'
 import {
@@ -268,6 +273,24 @@ export function useLab() {
     mutateActive((level) => setExit(level, center, radius ?? level.table.exit.radius), { bump: true, selection: { type: 'exit' } })
   }, [mutateActive])
   const renameActive = useCallback((name: string) => mutateActive((level) => renameLevel(level, name), { bump: false }), [mutateActive])
+
+  // ----- translating paddle track edits (each commit bumps the version; a
+  // running shot stays frozen and only a fresh launch adopts the new track).
+  const setPaddleMotionDraft = useCallback((id: string, motion: import('../physics/types').TranslationTrack | undefined) => {
+    mutateActive((level) => setPaddleMotion(level, id, motion), { bump: true })
+  }, [mutateActive])
+  const addKeyframeDraft = useCallback((id: string, time: number, a: Vec2) => {
+    mutateActive((level) => addMotionKeyframe(level, id, time, a), { bump: true })
+  }, [mutateActive])
+  const updateKeyframeDraft = useCallback((id: string, index: number, patch: { time?: number; a?: Vec2 }) => {
+    mutateActive((level) => updateMotionKeyframe(level, id, index, patch), { bump: true })
+  }, [mutateActive])
+  const removeKeyframeDraft = useCallback((id: string, index: number) => {
+    mutateActive((level) => removeMotionKeyframe(level, id, index), { bump: true })
+  }, [mutateActive])
+  const clearPaddleDraft = useCallback((id: string) => {
+    mutateActive((level) => clearPaddleMotion(level, id), { bump: true })
+  }, [mutateActive])
 
   const createSegment = useCallback((a: Vec2, b: Vec2) => {
     setState((prev) => {
@@ -551,6 +574,9 @@ export function useLab() {
 
   const activeLevel = state.levels.find((l) => l.id === state.activeId) ?? state.levels[0]
   const session = sessionRef.current
+  // While a shot runs, the canvas must show the FROZEN table (including its
+  // paddle tracks), never the live document being edited underneath.
+  const frozenTable: Table | null = session ? session.table : null
 
   const frozenMismatch = (() => {
     if (!session) return null
@@ -594,6 +620,7 @@ export function useLab() {
     sessionLevelId: session?.levelId ?? null,
     sessionLevelVersion: session?.levelVersion ?? null,
     tracePoints: snapshot && session ? buildTrace(snapshot, { x: session.emitter.x, y: session.emitter.y }) : [],
+    frozenTable,
     selectLevel,
     addLevel,
     duplicateLevel,
@@ -609,6 +636,11 @@ export function useLab() {
     createSegment,
     createDisc,
     deleteSelected,
+    setPaddleMotion: setPaddleMotionDraft,
+    addKeyframe: addKeyframeDraft,
+    updateKeyframe: updateKeyframeDraft,
+    removeKeyframe: removeKeyframeDraft,
+    clearPaddleMotion: clearPaddleDraft,
     launch,
     play,
     pause,

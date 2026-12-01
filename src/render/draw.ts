@@ -1,6 +1,7 @@
-import type { ContactRecord, EmitterSettings, Table, UndeterminedInfo } from '../physics/types'
+import type { ContactRecord, EmitterSettings, SegmentEntity, Table, UndeterminedInfo } from '../physics/types'
 import type { Vec2 } from '../physics/geometry'
 import { isSegmentEntity } from '../physics/types'
+import { hasMotion, segmentAtTime } from '../physics/motion'
 
 export interface Selection {
   type: 'segment' | 'disc' | 'exit' | 'emitter' | 'none'
@@ -19,6 +20,8 @@ export interface ViewModel {
     contacts: ContactRecord[]
     undetermined: UndeterminedInfo | null
     stalePreview: boolean
+    /** Absolute physical time; moving paddles are drawn at this pose. */
+    time: number
   } | null
   trace: Vec2[]
   selection: Selection
@@ -51,6 +54,10 @@ const COLORS = {
   contact: '#e2e8f0',
   tangent: '#facc15',
   undetermined: '#fb7185',
+  paddle: '#38bdf8',
+  paddleGlow: 'rgba(56,189,248,0.20)',
+  paddleGhost: 'rgba(125,211,252,0.30)',
+  paddleSweep: 'rgba(56,189,248,0.10)',
 }
 
 export interface CanvasLayout {
@@ -107,11 +114,30 @@ export function drawScene(
 
   // Boundary walls + obstacles + exit.
   drawWalls(ctx, table)
+  const shotTime = view.shot?.time ?? 0
   for (const obstacle of table.obstacles) {
     const selected = view.selection.type === obstacle.kind && view.selection.id === obstacle.id
     const hovered = view.hoverId === obstacle.id
-    if (isSegmentEntity(obstacle)) drawSegment(ctx, obstacle, selected, hovered, view.showHandles)
-    else drawDisc(ctx, obstacle, selected, hovered, view.showHandles)
+    if (isSegmentEntity(obstacle)) {
+      if (hasMotion(obstacle)) {
+        // Keyframe ghosts + sweep are editor-only; a running shot shows the
+        // paddle exactly where the physics says it is at this instant.
+        if (!view.shot) drawPaddleTrack(ctx, obstacle, selected)
+        const pose = view.shot ? segmentAtTime(obstacle, shotTime) : { a: obstacle.a, b: obstacle.b }
+        drawSegment(
+          ctx,
+          { id: obstacle.id, a: pose.a, b: pose.b },
+          selected,
+          hovered,
+          view.showHandles && !view.shot,
+          true,
+        )
+      } else {
+        drawSegment(ctx, obstacle, selected, hovered, view.showHandles)
+      }
+    } else {
+      drawDisc(ctx, obstacle, selected, hovered, view.showHandles)
+    }
   }
   drawExit(ctx, view, table)
 
@@ -177,11 +203,14 @@ function drawSegment(
   selected: boolean,
   hovered: boolean,
   handles: boolean,
+  paddle = false,
 ): void {
   ctx.save()
-  ctx.strokeStyle = selected ? COLORS.selection : hovered ? '#ffd88a' : COLORS.segment
+  const baseColor = paddle ? COLORS.paddle : COLORS.segment
+  const baseGlow = paddle ? COLORS.paddleGlow : COLORS.segmentGlow
+  ctx.strokeStyle = selected ? COLORS.selection : hovered ? '#ffd88a' : baseColor
   ctx.lineWidth = selected ? 7 : 5
-  ctx.shadowColor = COLORS.segmentGlow
+  ctx.shadowColor = baseGlow
   ctx.shadowBlur = selected ? 14 : 6
   ctx.lineCap = 'round'
   ctx.beginPath()
@@ -193,6 +222,66 @@ function drawSegment(
     drawHandle(ctx, seg.a, selected ? COLORS.selection : '#f5d79a')
     drawHandle(ctx, seg.b, selected ? COLORS.selection : '#f5d79a')
   }
+  ctx.restore()
+}
+
+/**
+ * Editor-only paddle preview: every keyframe pose as a faint ghost, with the
+ * anchor-A path connecting them. This preview is independent of any running
+ * shot — only a freshly launched shot adopts the edited track.
+ */
+function drawPaddleTrack(
+  ctx: CanvasRenderingContext2D,
+  seg: SegmentEntity,
+  selected: boolean,
+): void {
+  const track = seg.motion
+  if (!track) return
+  const kfs = track.keyframes
+  ctx.save()
+  // Swept corridor outline: connect anchor paths of both endpoints.
+  ctx.fillStyle = COLORS.paddleSweep
+  ctx.beginPath()
+  kfs.forEach((k, i) => {
+    if (i === 0) ctx.moveTo(k.a.x, k.a.y)
+    else ctx.lineTo(k.a.x, k.a.y)
+  })
+  for (let i = kfs.length - 1; i >= 0; i -= 1) ctx.lineTo(kfs[i].b.x, kfs[i].b.y)
+  ctx.closePath()
+  ctx.fill()
+
+  // Anchor-A motion path.
+  ctx.strokeStyle = 'rgba(56,189,248,0.55)'
+  ctx.lineWidth = 1.4
+  ctx.setLineDash([5, 5])
+  ctx.beginPath()
+  kfs.forEach((k, i) => {
+    if (i === 0) ctx.moveTo(k.a.x, k.a.y)
+    else ctx.lineTo(k.a.x, k.a.y)
+  })
+  ctx.stroke()
+  ctx.setLineDash([])
+
+  kfs.forEach((k, i) => {
+    ctx.strokeStyle = i === 0 ? COLORS.paddle : COLORS.paddleGhost
+    ctx.lineWidth = i === 0 ? 4 : 3
+    ctx.beginPath()
+    ctx.moveTo(k.a.x, k.a.y)
+    ctx.lineTo(k.b.x, k.b.y)
+    ctx.stroke()
+    // Anchor marker + time label.
+    ctx.fillStyle = 'rgba(125,211,252,0.85)'
+    ctx.beginPath()
+    ctx.arc(k.a.x, k.a.y, 3.2, 0, Math.PI * 2)
+    ctx.fill()
+    if (selected) {
+      ctx.fillStyle = 'rgba(186,230,253,0.9)'
+      ctx.font = '500 10px ui-monospace, Menlo, monospace'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'bottom'
+      ctx.fillText(`t=${k.time}s`, k.a.x + 7, k.a.y - 6)
+    }
+  })
   ctx.restore()
 }
 

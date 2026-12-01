@@ -1,6 +1,7 @@
 import type { AnyEntity, Table, BroadPhase } from './types'
 import type { Vec2 } from './geometry'
 import { isSegmentEntity, wallEntities } from './types'
+import { motionBounds } from './motion'
 
 /**
  * Broad phase. Exact intersection remains the job of intersect.ts; the index
@@ -56,6 +57,17 @@ export function entityAabb(entity: AnyEntity, pad = 1e-6): Aabb {
       minY: entity.center.y - entity.radius - pad,
       maxX: entity.center.x + entity.radius + pad,
       maxY: entity.center.y + entity.radius + pad,
+    }
+  }
+  // A translating paddle is indexed by the box spanning its whole sweep, so
+  // a fast marble can never be filtered against just its t=0 position.
+  const swept = motionBounds(entity)
+  if (swept) {
+    return {
+      minX: swept.minX - pad,
+      minY: swept.minY - pad,
+      maxX: swept.maxX + pad,
+      maxY: swept.maxY + pad,
     }
   }
   return {

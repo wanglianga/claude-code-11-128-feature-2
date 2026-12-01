@@ -2,7 +2,6 @@ import type { AnyEntity, DiscEntity, SegmentEntity } from './types'
 import { GEOMETRY_EPS, ZERO_TIME_EPS } from './types'
 import type { Vec2 } from './geometry'
 import { dot, perp, sub, isSegmentLike } from './geometry'
-
 export interface RayHit {
   /** Ray parameter in seconds (not arc length): p(t) = origin + vel * t. */
   t: number
@@ -242,5 +241,154 @@ export function onEntityBoundary(p: Vec2, entity: AnyEntity): boolean {
 /** Mirrors v about a unit normal: v' = v - 2(v·n)n. */
 export function reflect(v: Vec2, n: Vec2): Vec2 {
   const d = dot(v, n)
+  return { x: v.x - 2 * d * n.x, y: v.y - 2 * d * n.y }
+}
+
+export interface MovingRayHit extends RayHit {
+  /** Paddle translation velocity w at the contact instant. */
+  w: Vec2
+}
+
+/**
+ * True when a local contact parameter sits on the interval's upper
+ * keyframe. The tolerance scales with the interval length so a query
+ * beginning inside a short interval still snaps the boundary root to the
+ * right-hand interval despite floating-point rounding.
+ */
+function isAtUpperBoundary(s: number, span: number): boolean {
+  // A sub-epsilon interval means the query origin already sits on the
+  // keyframe (floating noise); the right-hand interval owns that instant.
+  if (span <= ZERO_TIME_EPS) return true
+  const tol = Math.max(ZERO_TIME_EPS, span * 1e-12)
+  return s >= span - tol
+}
+
+/**
+ * Ray vs a uniformly translating segment on ONE motion interval, solved in
+ * the paddle's reference frame:
+ *
+ *   marble relative position r(s) = origin + v*s - (aLo + w*s)
+ *   relative velocity            vr  = v - w
+ *
+ * so the solve is a static ray-segment test with the ray (origin - aLo, vr)
+ * against the fixed segment (0, ab). On an infinite line a non-negative root
+ * already means the RELATIVE trajectory reaches and crosses the surface
+ * (distance and relative velocity share a sign), so a separating or
+ * outrun paddle simply yields no forward root — no reflection is invented.
+ * The finite-length parameter u in [0,1] then rejects roots on the extension.
+ *
+ * `aLo` is endpoint A at the interval start; the local parameter s is zero
+ * there and the returned t is that LOCAL time (the caller adds the interval
+ * offset). A hit whose s reaches the interval end is rejected — the
+ * right-hand interval solves the same keyframe instant with its velocity.
+ */
+export function rayMovingSegment(
+  origin: Vec2,
+  vel: Vec2,
+  aLo: Vec2,
+  ab: Vec2,
+  w: Vec2,
+  span: number,
+): MovingRayHit | null {
+  const abLenSq = dot(ab, ab)
+  if (abLenSq === 0) return null
+
+  const n = perp(ab)
+  const nLen = Math.sqrt(abLenSq)
+  const unitN: Vec2 = { x: n.x / nLen, y: n.y / nLen }
+
+  // Relative ray: starts at (origin - aLo), direction vr = v - w.
+  const relOrigin: Vec2 = { x: origin.x - aLo.x, y: origin.y - aLo.y }
+  const vr: Vec2 = { x: vel.x - w.x, y: vel.y - w.y }
+  // Static-form distance: (segment origin 0) - relOrigin, projected on n.
+  const distToLine = -(relOrigin.x * unitN.x + relOrigin.y * unitN.y)
+  const denom = dot(vr, unitN)
+
+  if (Math.abs(denom) < 1e-15) {
+    // Relative motion parallel to the segment line. A collinear relative
+    // trajectory has no unique contact instant; surface that as the same
+    // "indeterminate normal" case as the static solver.
+    if (Math.abs(distToLine) > GEOMETRY_EPS) return null
+    const du = dot(vr, ab) / abLenSq
+    if (du === 0) return null
+    const u0 = dot(relOrigin, ab) / abLenSq
+    const tA = (0 - u0) / du
+    const tB = (1 - u0) / du
+    const sLo = Math.min(tA, tB)
+    const sHi = Math.max(tA, tB)
+    if (sHi < -ZERO_TIME_EPS) return null
+    const s = Math.max(0, sLo)
+    if (s > sHi + ZERO_TIME_EPS || s > span + ZERO_TIME_EPS) return null
+    if (isAtUpperBoundary(s, span)) return null
+    const point = { x: origin.x + vel.x * s, y: origin.y + vel.y * s }
+    return {
+      t: s,
+      point,
+      normal: unitN,
+      tangent: false,
+      endpoint: false,
+      collinear: true,
+      indeterminateNormal: true,
+      w: { ...w },
+    }
+  }
+
+  const s = distToLine / denom
+  if (s < -ZERO_TIME_EPS) return null
+  if (s > span + ZERO_TIME_EPS) return null
+  // A contact exactly on the interval's upper keyframe belongs to the next
+  // interval (right-hand velocity rule); reject it here. The tolerance is
+  // relative, so a query that starts inside a short interval still snaps a
+  // boundary root deterministically instead of keeping two epsilon-apart roots.
+  if (isAtUpperBoundary(s, span)) return null
+
+  // For an infinite line, s >= 0 already means the RELATIVE trajectory
+  // reaches and crosses the surface (distToLine and denom share a sign):
+  // the marble genuinely enters the paddle side rather than separating.
+  const ss = Math.max(0, s)
+  const hit = { x: origin.x + vel.x * ss, y: origin.y + vel.y * ss }
+  // Segment parameter uses the moving endpoint at the contact instant.
+  const aAtHit: Vec2 = { x: aLo.x + w.x * ss, y: aLo.y + w.y * ss }
+  const u = dot(sub(hit, aAtHit), ab) / abLenSq
+  const sceneScale = Math.max(1, Math.sqrt(abLenSq))
+  if (u < -1e-12 || u > 1 + 1e-12) return null
+
+  // Normal opposes the incoming RELATIVE motion so the paddle-frame mirror
+  // reflection pushes the marble back out of the barrier.
+  const normal: Vec2 = denom > 0 ? { x: -unitN.x, y: -unitN.y } : unitN
+
+  const endpoint = u <= 1e-12 || u >= 1 - 1e-12
+  let point: Vec2 = hit
+  if (endpoint) {
+    const bAtHit: Vec2 = { x: aAtHit.x + ab.x, y: aAtHit.y + ab.y }
+    const dA = Math.hypot(hit.x - aAtHit.x, hit.y - aAtHit.y)
+    const dB = Math.hypot(hit.x - bAtHit.x, hit.y - bAtHit.y)
+    const hitTol = 1e-9 * sceneScale
+    if (dA <= hitTol) point = { x: aAtHit.x, y: aAtHit.y }
+    else if (dB <= hitTol) point = { x: bAtHit.x, y: bAtHit.y }
+    else return null
+  }
+
+  return {
+    t: ss,
+    point,
+    normal,
+    tangent: false,
+    endpoint,
+    collinear: false,
+    indeterminateNormal: false,
+    w: { ...w },
+  }
+}
+
+/**
+ * World-frame reflection off a moving paddle: reflect the RELATIVE velocity
+ * about the contact normal and add the paddle velocity back:
+ *   v' = v - 2 ((v - w) · n) n
+ */
+export function reflectMoving(v: Vec2, w: Vec2, n: Vec2): Vec2 {
+  const vrx = v.x - w.x
+  const vry = v.y - w.y
+  const d = vrx * n.x + vry * n.y
   return { x: v.x - 2 * d * n.x, y: v.y - 2 * d * n.y }
 }

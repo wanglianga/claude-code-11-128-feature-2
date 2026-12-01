@@ -1,7 +1,8 @@
-import type { Level, Obstacle, Table, EmitterSettings, SegmentEntity, DiscEntity } from '../physics/types'
+import type { Level, Obstacle, Table, EmitterSettings, SegmentEntity, DiscEntity, TranslationTrack, MotionKeyframe } from '../physics/types'
 import { cloneTable, isSegmentEntity } from '../physics/types'
 import type { Vec2 } from '../physics/geometry'
 import { uid } from '../physics/geometry'
+import { shiftTrack } from '../physics/motion'
 
 export function cloneLevel(level: Level): Level {
   return {
@@ -21,6 +22,12 @@ export function findObstacle(level: Level, id: string): Obstacle | undefined {
 }
 
 export function updateObstacle(level: Level, id: string, patch: Record<string, unknown>): Level {
+  const target = level.table.obstacles.find((o) => o.id === id)
+  // Endpoint edits on a paddle must keep the whole track orientation-consistent.
+  if (target && isSegmentEntity(target) && target.motion && ('a' in patch || 'b' in patch)) {
+    const next = { ...target, ...patch } as SegmentEntity
+    return applySegmentPatch(level, id, { a: next.a, b: next.b })
+  }
   return {
     ...level,
     table: {
@@ -44,6 +51,8 @@ export function moveObstacleBy(level: Level, id: string, dx: number, dy: number)
             ...obstacle,
             a: { x: obstacle.a.x + dx, y: obstacle.a.y + dy },
             b: { x: obstacle.b.x + dx, y: obstacle.b.y + dy },
+            // A paddle keeps the whole keyframe path when dragged.
+            motion: obstacle.motion ? shiftTrack(obstacle.motion, dx, dy) : undefined,
           }
         }
         return { ...obstacle, center: { x: obstacle.center.x + dx, y: obstacle.center.y + dy } }
@@ -241,4 +250,94 @@ export function uniqueLevelName(levels: Level[], base: string): string {
     n += 1
   }
   return name
+}
+
+// ----- translating paddle track edits -------------------------------------
+
+function mapSegment(level: Level, id: string, fn: (seg: SegmentEntity) => SegmentEntity): Level {
+  return {
+    ...level,
+    table: {
+      ...level.table,
+      obstacles: level.table.obstacles.map((o) =>
+        o.id === id && isSegmentEntity(o) ? fn(o) : o,
+      ),
+    },
+  }
+}
+
+function abOf(seg: SegmentEntity): Vec2 {
+  return { x: seg.b.x - seg.a.x, y: seg.b.y - seg.a.y }
+}
+
+/**
+ * Applies a geometry patch to a segment. A paddle never rotates on its own,
+ * so when its base endpoints change, every keyframe keeps its own anchor A
+ * and re-derives B from the new direction; keyframe 0 always mirrors a/b.
+ */
+export function applySegmentPatch(
+  level: Level,
+  id: string,
+  patch: Partial<Pick<SegmentEntity, 'a' | 'b'>>,
+): Level {
+  return mapSegment(level, id, (seg) => {
+    const next: SegmentEntity = { ...seg, ...patch }
+    if (!seg.motion) return next
+    const ab = abOf(next)
+    const keyframes = seg.motion.keyframes.map((k, i) => {
+      if (i === 0) return { time: k.time, a: { ...next.a }, b: { ...next.b } }
+      return { time: k.time, a: { ...k.a }, b: { x: k.a.x + ab.x, y: k.a.y + ab.y } }
+    })
+    return { ...next, motion: { keyframes } }
+  })
+}
+
+/** Attaches (or detaches) a translation track. */
+export function setPaddleMotion(level: Level, id: string, motion: TranslationTrack | undefined): Level {
+  return mapSegment(level, id, (seg) => ({ ...seg, motion }))
+}
+
+/** Adds a keyframe at time with anchor A; B follows the base direction. */
+export function addMotionKeyframe(level: Level, id: string, time: number, a: Vec2): Level {
+  return mapSegment(level, id, (seg) => {
+    const ab = abOf(seg)
+    const kf: MotionKeyframe = { time, a: { ...a }, b: { x: a.x + ab.x, y: a.y + ab.y } }
+    const keyframes = [...(seg.motion?.keyframes ?? []), kf].sort((p, q) => p.time - q.time)
+    return { ...seg, motion: { keyframes } }
+  })
+}
+
+/** Edits one keyframe's time and/or anchor A; the list is re-sorted. */
+export function updateMotionKeyframe(
+  level: Level,
+  id: string,
+  index: number,
+  patch: { time?: number; a?: Vec2 },
+): Level {
+  return mapSegment(level, id, (seg) => {
+    if (!seg.motion) return seg
+    const ab = abOf(seg)
+    const keyframes = seg.motion.keyframes.map((k, i) => {
+      if (i !== index) return k
+      const a = patch.a ? { ...patch.a } : { ...k.a }
+      return { time: patch.time ?? k.time, a, b: { x: a.x + ab.x, y: a.y + ab.y } }
+    })
+    keyframes.sort((p, q) => p.time - q.time)
+    return { ...seg, motion: { keyframes } }
+  })
+}
+
+/** Removes a keyframe; below two keyframes the obstacle becomes static again. */
+export function removeMotionKeyframe(level: Level, id: string, index: number): Level {
+  return mapSegment(level, id, (seg) => {
+    if (!seg.motion) return seg
+    const keyframes = seg.motion.keyframes.filter((_, i) => i !== index)
+    if (keyframes.length < 2) return { ...seg, motion: undefined }
+    return { ...seg, motion: { keyframes } }
+  })
+}
+
+/** Detaches the track: the segment rests at its t=0 geometry. */
+export function clearPaddleMotion(level: Level, id: string): Level {
+  return mapSegment(level, id, (seg) => ({ ...seg, motion: undefined }))
 }

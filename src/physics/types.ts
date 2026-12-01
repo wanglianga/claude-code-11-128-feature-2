@@ -2,6 +2,27 @@ import type { Vec2 } from './geometry'
 
 export type EntityKind = 'wall' | 'segment' | 'disc' | 'exit'
 
+/**
+ * One key moment of a translating paddle. The whole segment sits at
+ * (position, position + direction*length) at time `time`; between two
+ * consecutive keyframes it translates at constant velocity, keeping its
+ * length and orientation. Before the first and after the last keyframe the
+ * paddle is stationary. Keyframe times must be strictly increasing.
+ */
+export interface MotionKeyframe {
+  /** Physical time in seconds (strictly increasing within a track). */
+  time: number
+  /** Position of endpoint A at this key moment. */
+  a: Vec2
+  /** Position of endpoint B at this moment (same length/orientation at every keyframe). */
+  b: Vec2
+}
+
+/** A piecewise-constant-velocity translation track attached to a segment. */
+export interface TranslationTrack {
+  keyframes: MotionKeyframe[]
+}
+
 /** A finite, solid line segment. Walls and user obstacles share this shape. */
 export interface SegmentEntity {
   id: string
@@ -9,6 +30,12 @@ export interface SegmentEntity {
   a: Vec2
   b: Vec2
   name?: string
+  /**
+   * When present, the segment is a translating paddle. The stored a/b are
+   * the geometry at t = 0 (also the first keyframe's position); the engine
+   * never substitutes a start-time snapshot into a static intersection.
+   */
+  motion?: TranslationTrack
 }
 
 /** A solid disc. The exit is a disc too, but it absorbs instead of reflecting. */
@@ -51,7 +78,7 @@ export interface Level {
   name: string
   version: number
   description: string
-  tag: 'direct' | 'bank' | 'dense'
+  tag: 'direct' | 'bank' | 'dense' | 'paddle'
   table: Table
   emitter: EmitterSettings
 }
@@ -218,7 +245,14 @@ export function cloneTable(table: Table): Table {
     exit: { center: { ...table.exit.center }, radius: table.exit.radius },
     obstacles: table.obstacles.map((o) =>
       isSegmentEntity(o)
-        ? { ...o, a: { ...o.a }, b: { ...o.b } }
+        ? {
+            ...o,
+            a: { ...o.a },
+            b: { ...o.b },
+            motion: o.motion
+              ? { keyframes: o.motion.keyframes.map((k) => ({ time: k.time, a: { ...k.a }, b: { ...k.b } })) }
+              : undefined,
+          }
         : { ...o, center: { ...o.center } },
     ),
   }
